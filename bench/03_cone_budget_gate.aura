@@ -1,0 +1,124 @@
+; bench/03_cone_budget_gate.aura
+; Suite 3: Cone radius & mutation budget hard gate.
+; Tests:
+;  3a) Multi-hop direct call graph cone (radius 2, size 8)
+;  3b) Higher-order / first-class function reference cone detection
+;  3c) Direct (mutate :rebind ... :budget N) structured refusal & workspace preservation
+;  3d) evo-life:propose! with budget hard gate & :budget 0 edge case
+
+(require "std/evo-lifecycle" all:)
+(require "std/contract" all:)
+(require "std/gate" all:)
+(require "std/evo" all:)
+
+(define (make-high-fb delta)
+  (hash "exec" (hash "result" "ok" "error-kind" "none" "error-code" "" "message" "")
+        "metrics" (hash "delta" (hash "error" delta))))
+
+(define (run-suite)
+  (evo-life:reset!)
+  (contract:deactivate!)
+  (gate:uninstall!)
+  (gate:install! (gate:new (hash "name" "cone-gate" "compare" "any")))
+
+  (set-code (string-append
+    "(define (core_leaf x) (+ x 1))
+"
+    "(define (mid_a x) (+ (core_leaf x) 2))
+"
+    "(define (mid_b x) (* (core_leaf x) 3))
+"
+    "(define (top_1 x) (mid_a x))
+"
+    "(define (top_2 x) (+ (mid_a x) 1))
+"
+    "(define (top_3 x) (mid_b x))
+"
+    "(define (top_4 x) (+ (mid_b x) 1))
+"
+    "(define (top_5 x) (+ (mid_b x) 2))
+"
+    "(define (apply1 f x) (f x))
+"
+    "(define (ho_target x) (* x 5))
+"
+    "(define (ho_caller x) (apply1 ho_target x))
+"
+    "(define (isolated_fn x) (+ x 7))"))
+  (eval-current)
+
+  (let* ((cone-core (engine:metrics "lifecycle:cone" "core_leaf"))
+         (cone-ho (engine:metrics "lifecycle:cone" "ho_target"))
+         (cone-iso (engine:metrics "lifecycle:cone" "isolated_fn"))
+
+         (before-core (list (core_leaf 4) (mid_a 4) (top_5 4)))
+
+         ; Direct over-budget mutate:rebind
+         (direct-over (try (mutate :rebind "core_leaf" "(lambda (x) (* x 999))" "over" :budget 3)
+                           (catch (e) e)))
+         (direct-over-rejected (not (equal? direct-over #t)))
+         (direct-over-tag (if (pair? direct-over) (car direct-over) (if (string? direct-over) direct-over "unknown")))
+         (after-over-core (list (core_leaf 4) (mid_a 4) (top_5 4)))
+
+         ; Check evo worldline recorded ROLLBACK + rebind-budget-exceeded
+         (records (evo:records))
+         (wl-budget-rollbacks
+           (length (filter (lambda (r)
+                             (and (hash? r)
+                                  (equal? (hash-ref r "target" "") "core_leaf")
+                                  (equal? (hash-ref r "decision" "") "ROLLBACK")
+                                  (equal? (hash-ref r "reason" "") "rebind-budget-exceeded")))
+                           records)))
+
+         ; evo-life:propose! over-budget
+         (reg0 (evo-life:track! (evo-life:registry) "core_leaf"
+                                (hash "last-good" "(lambda (x) (+ x 1))")))
+         (prop-over (evo-life:propose! reg0 "core_leaf" "(lambda (x) (* x 888))"
+                                       (hash "feedback" (make-high-fb 4.0)
+                                             "threshold" 0.5 "budget" 3)))
+         (prop-over-rejected (not (hash-ref prop-over "accepted" #t)))
+         (prop-over-reason (hash-ref prop-over "reason" ""))
+         (after-prop-over-core (list (core_leaf 4) (mid_a 4) (top_5 4)))
+
+         ; :budget 0 on isolated_fn (size 1 > 0 -> must reject)
+         (direct-zero (try (mutate :rebind "isolated_fn" "(lambda (x) (+ x 8))" "zero" :budget 0)
+                           (catch (e) e)))
+         (direct-zero-rejected (not (equal? direct-zero #t)))
+
+         ; Within-budget mutate:rebind on isolated_fn (size 1 <= 1 -> must succeed)
+         (direct-ok (try (mutate :rebind "isolated_fn" "(lambda (x) (+ x 10))" "ok" :budget 1)
+                         (catch (e) e)))
+         (direct-ok-succeeded (equal? direct-ok #t))
+         (iso-val-after (isolated_fn 5))
+
+         ; Higher-order cone test: budget=1 on ho_target (has ho_caller!)
+         (ho-over (try (mutate :rebind "ho_target" "(lambda (x) (* x 6))" "ho-test" :budget 1)
+                       (catch (e) e)))
+         (ho-budget1-rejected (not (equal? ho-over #t))))
+
+    (display (json-encode
+      (hash
+        "suite" "03_cone_budget_gate"
+        "core_cone_found" (hash-ref cone-core "found" #f)
+        "core_cone_size" (hash-ref cone-core "size" -1)
+        "core_cone_radius" (hash-ref cone-core "radius" -1)
+        "core_cone_dep_count" (hash-ref cone-core "dependent-count" -1)
+        "ho_cone_found" (hash-ref cone-ho "found" #f)
+        "ho_cone_size" (hash-ref cone-ho "size" -1)
+        "ho_cone_radius" (hash-ref cone-ho "radius" -1)
+        "ho_cone_dep_count" (hash-ref cone-ho "dependent-count" -1)
+        "ho_budget1_rejected" ho-budget1-rejected
+        "iso_cone_size" (hash-ref cone-iso "size" -1)
+        "direct_over_rejected" direct-over-rejected
+        "direct_over_tag" direct-over-tag
+        "core_unchanged_after_direct_over" (equal? before-core after-over-core)
+        "worldline_budget_rollbacks" wl-budget-rollbacks
+        "propose_over_rejected" prop-over-rejected
+        "propose_over_reason" prop-over-reason
+        "core_unchanged_after_propose_over" (equal? before-core after-prop-over-core)
+        "direct_budget0_rejected" direct-zero-rejected
+        "direct_within_budget_succeeded" direct-ok-succeeded
+        "iso_val_after_within_budget" iso-val-after)))
+    (newline)))
+
+(run-suite)

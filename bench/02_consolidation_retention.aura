@@ -1,0 +1,122 @@
+; bench/02_consolidation_retention.aura
+; Suite 2: Offline consolidation (evo-life:consolidate!) & catastrophic forgetting prevention.
+; Tests:
+;  2a) Realistic workflow: stable-period low-surprise check followed by consolidate!
+;  2b) Clean-path consolidation (no prior low-surprise) vs from-scratch recovery on A -> B -> C -> A
+;  2c) Does contract:protect stop both evo-life:propose! and raw mutate:rebind?
+
+(require "std/evo-lifecycle" all:)
+(require "std/contract" all:)
+(require "std/gate" all:)
+(require "std/evo" all:)
+(require "std/time" all:)
+
+(define (make-low-fb)
+  (hash "exec" (hash "result" "ok" "error-kind" "none" "error-code" "" "message" "")))
+
+(define (make-high-fb delta)
+  (hash "exec" (hash "result" "ok" "error-kind" "none" "error-code" "" "message" "")
+        "metrics" (hash "delta" (hash "error" delta))))
+
+(define (eval-acc fn target-fn n)
+  (let loop ((i 1) (ok 0))
+    (if (> i n)
+        (/ (exact->inexact ok) (exact->inexact n))
+        (loop (+ i 1) (if (= (fn i) (target-fn i)) (+ ok 1) ok)))))
+
+(define (run-suite)
+  (evo-life:reset!)
+  (contract:deactivate!)
+  (gate:uninstall!)
+  (let ((gate-obj (gate:new (hash "name" "cons-gate" "compare" "any"))))
+    (gate:install! gate-obj)
+    (set-code (string-append
+      "(define (target_a x) (+ (* x 2) 1))
+"
+      "(define (target_b x) (- (* x 3) 5))
+"
+      "(define (policy_realistic x) (+ (* x 2) 1))
+"
+      "(define (policy_stable_a x) (+ (* x 2) 1))
+"
+      "(define (policy_scratch x) (+ (* x 2) 1))"))
+    (eval-current)
+
+    ; ── 2a. Realistic workflow: stable low-surprise -> consolidate! ───
+    (let* ((r-real0 (evo-life:track! (evo-life:registry) "policy_realistic"
+                                     (hash "last-good" "(lambda (x) (+ (* x 2) 1))"
+                                           "window-ms" 1000
+                                           "hit-times" (list 100 1500 2600)
+                                           "hits" 100 "last-hit-ms" 2600 "bound-ms" 0)))
+           (d-low (evo-life:propose! r-real0 "policy_realistic" "(lambda (x) (* x 9))"
+                                     (hash "feedback" (make-low-fb) "threshold" 0.5 "budget" 8 "now-ms" 2600)))
+           (r-real1 (hash-ref d-low "registry"))
+           (real-rollbacks (hash-ref (hash-ref r-real1 "policy_realistic" (hash)) "rollbacks" -1))
+           (r-real-cons (evo-life:consolidate! r-real1
+                                               (hash "min-windows" 2 "window-ms" 1000
+                                                     "now-ms" 3000 "gate" gate-obj)))
+           (real-tier-after-cons (evo-life:tier (hash-ref r-real-cons "policy_realistic" (hash))))
+
+           ; ── 2b. Clean-path consolidation vs from-scratch on A -> B -> A ──
+           (r-clean0 (evo-life:track! (evo-life:registry) "policy_stable_a"
+                                      (hash "last-good" "(lambda (x) (+ (* x 2) 1))"
+                                            "window-ms" 1000
+                                            "hit-times" (list 100 1500 2600)
+                                            "hits" 100 "last-hit-ms" 2600 "bound-ms" 0)))
+           (r-clean-cons (evo-life:consolidate! r-clean0
+                                                (hash "min-windows" 2 "window-ms" 1000
+                                                      "now-ms" 3000 "gate" gate-obj)))
+           (clean-tier-after-cons (evo-life:tier (hash-ref r-clean-cons "policy_stable_a" (hash))))
+
+           ; During B drift: try to overwrite stable policy_stable_a via propose!
+           (d-overwrite-stable
+             (evo-life:propose! r-clean-cons "policy_stable_a" "(lambda (x) (- (* x 3) 5))"
+                                (hash "feedback" (make-high-fb 4.0) "threshold" 0.5 "budget" 8 "now-ms" 3100)))
+           (stable-propose-blocked (not (hash-ref d-overwrite-stable "accepted" #t)))
+           (stable-propose-reason (hash-ref d-overwrite-stable "reason" ""))
+
+           ; Overwrite scratch policy during B drift
+           (r-scr0 (evo-life:track! (evo-life:registry) "policy_scratch"
+                                    (hash "last-good" "(lambda (x) (+ (* x 2) 1))"
+                                          "ttl-ms" 100000 "half-life-ms" 100000)))
+           (d-scr-b (evo-life:propose! r-scr0 "policy_scratch" "(lambda (x) (- (* x 3) 5))"
+                                       (hash "feedback" (make-high-fb 4.0) "threshold" 0.5 "budget" 8 "now-ms" 3100)))
+
+           ; Return to Regime A: measure consolidated vs scratch
+           (t-cons0 (current-jiffy))
+           (acc-cons-return-a (eval-acc policy_stable_a target_a 20))
+           (t-cons1 (current-jiffy))
+
+           (acc-scr-before-recover (eval-acc policy_scratch target_a 20))
+           (t-scr0 (current-jiffy))
+           (d-scr-a (evo-life:propose! (hash-ref d-scr-b "registry") "policy_scratch" "(lambda (x) (+ (* x 2) 1))"
+                                       (hash "feedback" (make-high-fb 4.0) "threshold" 0.5 "budget" 8 "now-ms" 3200)))
+           (acc-scr-after-recover (eval-acc policy_scratch target_a 20))
+           (t-scr1 (current-jiffy))
+
+           ; ── 2c. Does raw mutate:rebind bypass contract:protect? ────
+           (raw-res (try (mutate :rebind "policy_stable_a" "(lambda (x) (* x 777))" "raw-bypass-test")
+                         (catch (e) e)))
+           (raw-bypassed (equal? raw-res #t))
+           (val-after-raw (policy_stable_a 5)))
+
+      (display (json-encode
+        (hash
+          "suite" "02_consolidation_retention"
+          "realistic_rollbacks_after_low_surprise" real-rollbacks
+          "realistic_tier_after_consolidate" real-tier-after-cons
+          "clean_tier_after_consolidate" clean-tier-after-cons
+          "stable_propose_blocked" stable-propose-blocked
+          "stable_propose_reason" stable-propose-reason
+          "consolidated_return_a_acc" acc-cons-return-a
+          "consolidated_return_a_ms" (- t-cons1 t-cons0)
+          "consolidated_rebinds_needed" 0
+          "scratch_return_a_acc_before" acc-scr-before-recover
+          "scratch_return_a_acc_after" acc-scr-after-recover
+          "scratch_recover_a_ms" (- t-scr1 t-scr0)
+          "scratch_rebinds_needed" 1
+          "raw_rebind_bypassed_contract" raw-bypassed
+          "stable_val_after_raw_rebind" val-after-raw)))
+      (newline))))
+
+(run-suite)

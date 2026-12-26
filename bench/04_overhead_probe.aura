@@ -1,0 +1,15 @@
+; bench/04_overhead_probe.aura
+; Tight leaf-call loop to measure AURA_LIFECYCLE=0 vs AURA_LIFECYCLE=1 overhead.
+(define (leaf x) (+ x 1))
+(define (run n)
+  (let loop ((i 0) (acc 0))
+    (if (< i n)
+        (loop (+ i 1) (+ acc (leaf i)))
+        acc)))
+(define iters
+  (let ((raw (getenv "LIFE_ITERS")))
+    (if (and (string? raw) (> (string-length raw) 0))
+        (let ((v (string->number raw))) (if (number? v) v 1000000))
+        1000000)))
+(display (run iters))
+(newline)

@@ -1,0 +1,15 @@
+; bench/01b_jit_workspace_hits.aura
+; Probe: workspace (set-code + eval-current) function hit counting under
+; default JIT vs --no-jit (reproduces cybrid-systems/aura#6266).
+(set-code "(define (hot_ws x) (+ x 1))")
+(eval-current)
+(let loop ((i 0))
+  (if (< i 5000) (begin (hot_ws i) (loop (+ i 1))) 0))
+(define b (hash-ref (engine:metrics "lifecycle:bindings" "hot_ws") "hot_ws" (hash)))
+(display (json-encode
+  (hash "suite" "01b_jit_workspace_hits"
+        "expected_calls" 5000
+        "activations" (hash-ref b "activations" -1)
+        "hits_since_bind" (hash-ref b "hits-since-bind" -1)
+        "last_hit_ms" (hash-ref b "last-hit-ms" -1))))
+(newline)

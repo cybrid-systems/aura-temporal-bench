@@ -1,0 +1,223 @@
+{
+  "aura_version": "aura nightly (48a47bd33f66814e415575343557accbf23d3bf2)",
+  "suite_01_drift_forgetting": {
+    "mem_used_start": 0,
+    "hot_score_after_5hl": 0.3729077267601181,
+    "acc_c_before": 0,
+    "stable_writes_accepted": 0,
+    "hot_hits_before_rebind": 15,
+    "sweep_nolastgood_reg_removed": true,
+    "acc_a2_after": 1,
+    "sweep_nolastgood_val_after_propose": 500,
+    "bindings_start": 536,
+    "hot_stale_was_swept": false,
+    "acc_a_init": 1,
+    "acc_b_before": 0.05,
+    "adapt_a2_ms": 1,
+    "mem_used_end": 0,
+    "adapt_b_ms": 8,
+    "code_len_start": 330,
+    "acc_a2_before": 0.05,
+    "adapt_c_ms": 10,
+    "sweep_nolastgood_ast_reverted": false,
+    "rollbacks_after_low_surprise": 20,
+    "code_len_end": 330,
+    "bindings_end": 536,
+    "hot_hits_after_rebind": 15,
+    "sweep_nolastgood_val_after_sweep": 500,
+    "suite": "01_drift_forgetting",
+    "sweep_twostep_reverted_to_baseline": false,
+    "acc_c_after": 1,
+    "acc_b_after": 1,
+    "sweep_twostep_val_after_sweep": 105,
+    "hot_hsb_after_rebind": 0,
+    "stable_low_surprise_rejects": 20,
+    "wall_ms": 352.79
+  },
+  "suite_01b_jit_workspace_hits_default_jit": {
+    "hits_since_bind": 15,
+    "expected_calls": 5000,
+    "suite": "01b_jit_workspace_hits",
+    "last_hit_ms": 178285545,
+    "activations": 15,
+    "wall_ms": 187.28
+  },
+  "suite_01b_jit_workspace_hits_no_jit": {
+    "hits_since_bind": 5000,
+    "expected_calls": 5000,
+    "suite": "01b_jit_workspace_hits",
+    "last_hit_ms": 178285750,
+    "activations": 5000,
+    "wall_ms": 48.17
+  },
+  "suite_02_consolidation_retention": {
+    "consolidated_return_a_ms": 1,
+    "stable_propose_reason": "contract",
+    "consolidated_return_a_acc": 1,
+    "scratch_rebinds_needed": 1,
+    "scratch_return_a_acc_before": 0.05,
+    "scratch_recover_a_ms": 6,
+    "realistic_rollbacks_after_low_surprise": 1,
+    "suite": "02_consolidation_retention",
+    "raw_rebind_bypassed_contract": false,
+    "scratch_return_a_acc_after": 1,
+    "consolidated_rebinds_needed": 0,
+    "stable_val_after_raw_rebind": 11,
+    "clean_tier_after_consolidate": "stable",
+    "realistic_tier_after_consolidate": "fast",
+    "stable_propose_blocked": true,
+    "wall_ms": 108.66
+  },
+  "suite_03_cone_budget_gate": {
+    "core_unchanged_after_direct_over": true,
+    "propose_over_rejected": true,
+    "core_cone_found": true,
+    "iso_val_after_within_budget": 15,
+    "direct_over_tag": "rebind-budget-exceeded",
+    "direct_budget0_rejected": true,
+    "direct_within_budget_succeeded": true,
+    "core_cone_radius": 2,
+    "propose_over_reason": "rebind-budget-exceeded",
+    "core_unchanged_after_propose_over": true,
+    "direct_over_rejected": true,
+    "ho_budget1_rejected": false,
+    "core_cone_size": 8,
+    "suite": "03_cone_budget_gate",
+    "ho_cone_radius": 0,
+    "ho_cone_size": 1,
+    "core_cone_dep_count": 7,
+    "iso_cone_size": 1,
+    "worldline_budget_rollbacks": 1,
+    "ho_cone_dep_count": 0,
+    "ho_cone_found": true,
+    "wall_ms": 64.74
+  },
+  "suite_03_cone_budget_gate_moving_compact": {
+    "core_unchanged_after_direct_over": true,
+    "propose_over_rejected": true,
+    "core_cone_found": true,
+    "iso_val_after_within_budget": 15,
+    "direct_over_tag": "rebind-budget-exceeded",
+    "direct_budget0_rejected": true,
+    "direct_within_budget_succeeded": true,
+    "core_cone_radius": 2,
+    "propose_over_reason": "rebind-budget-exceeded",
+    "core_unchanged_after_propose_over": true,
+    "direct_over_rejected": true,
+    "ho_budget1_rejected": false,
+    "core_cone_size": 8,
+    "suite": "03_cone_budget_gate",
+    "ho_cone_radius": 0,
+    "ho_cone_size": 1,
+    "core_cone_dep_count": 7,
+    "iso_cone_size": 1,
+    "worldline_budget_rollbacks": 1,
+    "ho_cone_dep_count": 0,
+    "ho_cone_found": true,
+    "wall_ms": 67.87
+  },
+  "suite_04_three_way": {
+    "static": {
+      "code_len": 187,
+      "c": 1,
+      "a1": 100,
+      "b": 1,
+      "a2": 100,
+      "mem_used": 0,
+      "mutations": 0,
+      "total_acc": 0.505
+    },
+    "exported_count": 2,
+    "unbounded": {
+      "code_len": 824,
+      "recover_a_ms": 5,
+      "c": 100,
+      "a1": 100,
+      "b": 100,
+      "a2": 100,
+      "mem_used": 0,
+      "mutations": 18,
+      "total_acc": 1
+    },
+    "v0316_lifecycle": {
+      "code_len": 230,
+      "recover_a_ms": 3,
+      "c": 100,
+      "a1": 100,
+      "b": 100,
+      "a2": 100,
+      "mem_used": 0,
+      "final_stable": 1,
+      "final_fast": 0,
+      "mutations": 2,
+      "total_acc": 1
+    },
+    "suite": "04_three_way",
+    "export_path": "/tmp/tmpnerwmnsh/evo_trajectories.json",
+    "wall_ms": 353.19
+  },
+  "suite_04_edsl_patch_compat": {
+    "export_exists": true,
+    "bytes": 1728,
+    "is_jsonl": false,
+    "is_json_array": true,
+    "record_count": 2,
+    "duplicate_ids": [
+      "evo-life-p_slow_a-0"
+    ],
+    "empty_old_count": 2,
+    "empty_new_count": 2,
+    "edsl_sample_compatible": false,
+    "edsl_strand_trace_compatible": false,
+    "incompatibilities": [
+      "output is a single JSON array, not JSONL (edsl-patch expects one JSON object per line)",
+      "duplicate record IDs: ['evo-life-p_slow_a-0']",
+      "all records have empty 'old' body (no source code before mutation)",
+      "all records have empty 'new' body (no mutated code body)",
+      "edsl_patch.load_sample rejected all rows: row[0]: PatchError: sample.input.source must be a non-empty string",
+      "edsl-patch ingest.from_strand_trace extracted 0 samples (missing observe/post/label.op=='rebind')"
+    ],
+    "edsl_sample_valid_count": 0,
+    "edsl_strand_trace_ingested_count": 0
+  },
+  "suite_04_overhead": {
+    "default_jit": {
+      "lifecycle_0_ms": [
+        3294.44,
+        3307.9,
+        3192.03,
+        3270.78,
+        3217.18
+      ],
+      "lifecycle_0_median_ms": 3270.78,
+      "lifecycle_1_ms": [
+        3266.63,
+        3322.35,
+        3305.95,
+        3290.76,
+        3454.86
+      ],
+      "lifecycle_1_median_ms": 3305.95,
+      "on_vs_off_overhead_pct": 1.08
+    },
+    "interpreter": {
+      "lifecycle_0_ms": [
+        2732.74,
+        2854.04,
+        3104.7,
+        2647.25,
+        2841.32
+      ],
+      "lifecycle_0_median_ms": 2841.32,
+      "lifecycle_1_ms": [
+        3022.57,
+        2727.94,
+        2697.73,
+        2569.73,
+        2516.67
+      ],
+      "lifecycle_1_median_ms": 2697.73,
+      "on_vs_off_overhead_pct": -5.05
+    }
+  }
+}

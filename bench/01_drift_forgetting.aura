@@ -1,0 +1,196 @@
+; bench/01_drift_forgetting.aura
+; Suite 1: Distribution drift (A -> B -> C -> A), surprise gating,
+; live lifecycle:bindings observation, decay & sweep! reclamation,
+; and multi-cycle AST/table boundedness.
+
+(require "std/evo-lifecycle" all:)
+(require "std/contract" all:)
+(require "std/gate" all:)
+(require "std/evo" all:)
+(require "std/time" all:)
+
+(define (make-low-fb)
+  (hash "exec" (hash "result" "ok" "error-kind" "none" "error-code" "" "message" "")))
+
+(define (make-high-fb delta)
+  (hash "exec" (hash "result" "ok" "error-kind" "none" "error-code" "" "message" "")
+        "metrics" (hash "delta" (hash "error" delta))))
+
+(define (eval-acc fn target-fn n)
+  (let loop ((i 1) (ok 0))
+    (if (> i n)
+        (/ (exact->inexact ok) (exact->inexact n))
+        (loop (+ i 1) (if (= (fn i) (target-fn i)) (+ ok 1) ok)))))
+
+(define (run-suite)
+  (evo-life:reset!)
+  (contract:deactivate!)
+  (gate:uninstall!)
+  (gate:install! (gate:new (hash "name" "bench-gate" "compare" "any")))
+
+  (set-code (string-append
+    "(define (target_a x) (+ (* x 2) 1))
+"
+    "(define (target_b x) (- (* x 3) 5))
+"
+    "(define (target_c x) (+ (* x x) 2))
+"
+    "(define (active_policy x) (+ (* x 2) 1))
+"
+    "(define (probe_nolastgood x) (+ x 1))
+"
+    "(define (probe_two_step x) (+ x 1))
+"
+    "(define (hot_stale x) (+ x 1))"))
+  (eval-current)
+
+  ; ── 1a. Stable-phase surprise gating ──────────────────────────────
+  (let* ((t0 (current-jiffy))
+         (reg0 (evo-life:track! (evo-life:registry) "active_policy"
+                                (hash "last-good" "(lambda (x) (+ (* x 2) 1))"
+                                      "ttl-ms" 5000 "half-life-ms" 500
+                                      "bound-ms" t0 "last-hit-ms" t0)))
+         (stable-res
+           (let loop ((i 0) (r reg0) (acc 0) (rej 0))
+             (if (>= i 20)
+                 (list r acc rej)
+                 (let* ((d (evo-life:propose! r "active_policy" "(lambda (x) (* x 99))"
+                                              (hash "feedback" (make-low-fb)
+                                                    "threshold" 0.5
+                                                    "budget" 8)))
+                        (r2 (hash-ref d "registry")))
+                   (loop (+ i 1) r2
+                         (if (hash-ref d "accepted" #f) (+ acc 1) acc)
+                         (if (equal? (hash-ref d "reason" "") "low-surprise") (+ rej 1) rej))))))
+         (reg-after-stable (car stable-res))
+         (stable-accepted (car (cdr stable-res)))
+         (stable-low-rej (car (cdr (cdr stable-res))))
+         (rollbacks-after-low-surprise
+           (hash-ref (hash-ref reg-after-stable "active_policy" (hash)) "rollbacks" -1))
+
+         ; ── 1b. Drift adaptation A -> B -> C -> A ─────────────────────
+         (acc-a-init (eval-acc active_policy target_a 20))
+         (acc-b-before (eval-acc active_policy target_b 20))
+         (tb0 (current-jiffy))
+         (db (evo-life:propose! reg-after-stable "active_policy" "(lambda (x) (- (* x 3) 5))"
+                                (hash "feedback" (make-high-fb 4.0) "threshold" 0.5 "budget" 8)))
+         (tb1 (current-jiffy))
+         (acc-b-after (eval-acc active_policy target_b 20))
+
+         (acc-c-before (eval-acc active_policy target_c 20))
+         (tc0 (current-jiffy))
+         (dc (evo-life:propose! (hash-ref db "registry") "active_policy" "(lambda (x) (+ (* x x) 2))"
+                                (hash "feedback" (make-high-fb 4.0) "threshold" 0.5 "budget" 8)))
+         (tc1 (current-jiffy))
+         (acc-c-after (eval-acc active_policy target_c 20))
+
+         (acc-a2-before (eval-acc active_policy target_a 20))
+         (ta0 (current-jiffy))
+         (da (evo-life:propose! (hash-ref dc "registry") "active_policy" "(lambda (x) (+ (* x 2) 1))"
+                                (hash "feedback" (make-high-fb 4.0) "threshold" 0.5 "budget" 8)))
+         (ta1 (current-jiffy))
+         (acc-a2-after (eval-acc active_policy target_a 20))
+
+         ; ── 1c-i. sweep! without manual last-good ─────────────────────
+         (rn0 (evo-life:track! (evo-life:registry) "probe_nolastgood"
+                               (hash "ttl-ms" 10 "half-life-ms" 10)))
+         (dn1 (evo-life:propose! rn0 "probe_nolastgood" "(lambda (x) (* x 100))"
+                                 (hash "feedback" (make-high-fb 4.0) "threshold" 0.5 "budget" 8 "now-ms" 0)))
+         (val-nolg-after-propose (probe_nolastgood 5))
+         (rn-swept (evo-life:sweep! (hash-ref dn1 "registry") 2000))
+         (val-nolg-after-sweep (probe_nolastgood 5))
+         (nolg-reg-removed (not (hash-has-key? rn-swept "probe_nolastgood")))
+         (nolg-ast-reverted (= val-nolg-after-sweep 6))
+
+         ; ── 1c-ii. sweep! after 2 consecutive proposals ───────────────
+         (r2s0 (evo-life:track! (evo-life:registry) "probe_two_step"
+                                (hash "last-good" "(lambda (x) (+ x 1))"
+                                      "ttl-ms" 10 "half-life-ms" 10)))
+         (d2s1 (evo-life:propose! r2s0 "probe_two_step" "(lambda (x) (+ x 100))"
+                                  (hash "feedback" (make-high-fb 4.0) "threshold" 0.5 "budget" 8 "now-ms" 0)))
+         (d2s2 (evo-life:propose! (hash-ref d2s1 "registry") "probe_two_step" "(lambda (x) (+ x 200))"
+                                  (hash "feedback" (make-high-fb 4.0) "threshold" 0.5 "budget" 8 "now-ms" 1)))
+         (r2s-swept (evo-life:sweep! (hash-ref d2s2 "registry") 2000))
+         (val-2s-after-sweep (probe_two_step 5))
+         (twostep-reverted-to-baseline (= val-2s-after-sweep 6))
+
+         ; ── 1c-iii. Hot function re-specialized -> cumulative hits vs hits-since-bind ──
+         (_warm (let loop ((i 0))
+                  (if (< i 5000) (begin (hot_stale i) (loop (+ i 1))) 0)))
+         (rhs0 (evo-life:observe!
+                 (evo-life:track! (evo-life:registry) "hot_stale"
+                                  (hash "last-good" "(lambda (x) (+ x 1))"
+                                        "ttl-ms" 500 "half-life-ms" 200))))
+         (hot-obs-before (hash-ref rhs0 "hot_stale" (hash)))
+         (hot-hits-before (hash-ref hot-obs-before "hits" 0))
+         (t-hs (current-jiffy))
+         (dhs (evo-life:propose! rhs0 "hot_stale" "(lambda (x) (+ x 999))"
+                                 (hash "feedback" (make-high-fb 4.0) "threshold" 0.5 "budget" 8
+                                       "now-ms" t-hs)))
+         (rhs1 (evo-life:observe! (hash-ref dhs "registry")))
+         (hot-hsb-after-rebind (hash-ref (hash-ref rhs1 "hot_stale" (hash)) "hits-since-bind" -1))
+         (hot-hits-after-rebind (hash-ref (hash-ref rhs1 "hot_stale" (hash)) "hits" -1))
+         ; Advance 1000ms (5 half-lives, > ttl 500ms) with ZERO hits on new specialization:
+         (rhs-swept (evo-life:sweep! rhs1 (+ t-hs 1000)))
+         (hot-score-after-5hl (evo-life:score (hash-ref rhs-swept "hot_stale" (hash "score" 0.0))))
+         (hot-was-swept (not (hash-has-key? rhs-swept "hot_stale")))
+
+         ; ── 1d. 20-cycle drift AST & lifecycle:bindings boundedness ───
+         (code-len-start (string-length (query :code)))
+         (bindings-start (hash-length (engine:metrics "lifecycle:bindings")))
+         (mem-start (query :memory-used))
+         (_cycles
+           (let loop ((c 0) (r (evo-life:track! (evo-life:registry) "active_policy"
+                                                (hash "last-good" "(lambda (x) (+ (* x 2) 1))"
+                                                      "ttl-ms" 10 "half-life-ms" 10))))
+             (if (>= c 20)
+                 r
+                 (let* ((body (cond ((= (modulo c 3) 0) "(lambda (x) (- (* x 3) 5))")
+                                    ((= (modulo c 3) 1) "(lambda (x) (+ (* x x) 2))")
+                                    (else "(lambda (x) (+ (* x 2) 1))")))
+                        (d (evo-life:propose! r "active_policy" body
+                                              (hash "feedback" (make-high-fb 3.0)
+                                                    "threshold" 0.5 "budget" 8 "now-ms" (* c 100))))
+                        (_call (active_policy c))
+                        (r2 (evo-life:sweep! (hash-ref d "registry") (+ (* c 100) 5000))))
+                   (loop (+ c 1) r2)))))
+         (code-len-end (string-length (query :code)))
+         (bindings-end (hash-length (engine:metrics "lifecycle:bindings")))
+         (mem-end (query :memory-used)))
+
+    (display (json-encode
+      (hash
+        "suite" "01_drift_forgetting"
+        "stable_writes_accepted" stable-accepted
+        "stable_low_surprise_rejects" stable-low-rej
+        "rollbacks_after_low_surprise" rollbacks-after-low-surprise
+        "acc_a_init" acc-a-init
+        "acc_b_before" acc-b-before
+        "acc_b_after" acc-b-after
+        "acc_c_before" acc-c-before
+        "acc_c_after" acc-c-after
+        "acc_a2_before" acc-a2-before
+        "acc_a2_after" acc-a2-after
+        "adapt_b_ms" (- tb1 tb0)
+        "adapt_c_ms" (- tc1 tc0)
+        "adapt_a2_ms" (- ta1 ta0)
+        "sweep_nolastgood_val_after_propose" val-nolg-after-propose
+        "sweep_nolastgood_val_after_sweep" val-nolg-after-sweep
+        "sweep_nolastgood_reg_removed" nolg-reg-removed
+        "sweep_nolastgood_ast_reverted" nolg-ast-reverted
+        "sweep_twostep_val_after_sweep" val-2s-after-sweep
+        "sweep_twostep_reverted_to_baseline" twostep-reverted-to-baseline
+        "hot_hits_before_rebind" hot-hits-before
+        "hot_hsb_after_rebind" hot-hsb-after-rebind
+        "hot_hits_after_rebind" hot-hits-after-rebind
+        "hot_score_after_5hl" hot-score-after-5hl
+        "hot_stale_was_swept" hot-was-swept
+        "code_len_start" code-len-start
+        "code_len_end" code-len-end
+        "bindings_start" bindings-start
+        "bindings_end" bindings-end
+        "mem_used_start" mem-start
+        "mem_used_end" mem-end)))
+    (newline)))
+
+(run-suite)

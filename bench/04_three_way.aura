@@ -1,0 +1,151 @@
+; bench/04_three_way.aura
+; Suite 4a: Three-way comparison on A -> B -> C -> A workload:
+;   1) static baseline (no evolution)
+;   2) unbounded evolution (no forgetting / no consolidation)
+;   3) v0.3.16 full lifecycle (surprise gating + sweep! + consolidate! + export-trajectories)
+
+(require "std/evo-lifecycle" all:)
+(require "std/contract" all:)
+(require "std/gate" all:)
+(require "std/evo" all:)
+(require "std/time" all:)
+
+(define (make-high-fb delta)
+  (hash "exec" (hash "result" "ok" "error-kind" "none" "error-code" "" "message" "")
+        "metrics" (hash "delta" (hash "error" delta))))
+
+(define (eval-batch fn target-fn n)
+  (let loop ((i 1) (ok 0))
+    (if (> i n) ok
+        (loop (+ i 1) (if (= (fn i) (target-fn i)) (+ ok 1) ok)))))
+
+(define (run-suite)
+  (evo-life:reset!)
+  (contract:deactivate!)
+  (gate:uninstall!)
+  (let ((gate-obj (gate:new (hash "name" "three-way-gate" "compare" "any")))
+        (export-path (let ((p (getenv "EXPORT_PATH")))
+                       (if (and (string? p) (> (string-length p) 0)) p "/tmp/evo_trajectories.json"))))
+    (gate:install! gate-obj)
+
+    ; ── Arm 1: Static baseline ──────────────────────────────────────
+    (set-code (string-append
+      "(define (target_a x) (+ (* x 2) 1))
+"
+      "(define (target_b x) (- (* x 3) 5))
+"
+      "(define (target_c x) (+ (* x x) 2))
+"
+      "(define (p_static x) (+ (* x 2) 1))"))
+    (eval-current)
+    (let* ((s-a1 (eval-batch p_static target_a 100))
+           (s-b  (eval-batch p_static target_b 100))
+           (s-c  (eval-batch p_static target_c 100))
+           (s-a2 (eval-batch p_static target_a 100))
+           (s-code-len (string-length (query :code)))
+           (s-mem (query :memory-used))
+
+           ; ── Arm 2: Unbounded evolution (no forgetting) ────────────
+           (_u0 (begin
+                  (set-code (string-append
+                    "(define (target_a x) (+ (* x 2) 1))
+"
+                    "(define (target_b x) (- (* x 3) 5))
+"
+                    "(define (target_c x) (+ (* x x) 2))
+"
+                    "(define (p_unb x) (+ (* x 2) 1))"))
+                  (eval-current)))
+           (u-a1 (eval-batch p_unb target_a 100))
+           (_ub (mutate :rebind "p_unb" "(lambda (x) (- (* x 3) 5))" "drift-b"))
+           (u-b  (eval-batch p_unb target_b 100))
+           (_uc (mutate :rebind "p_unb" "(lambda (x) (+ (* x x) 2))" "drift-c"))
+           (u-c  (eval-batch p_unb target_c 100))
+           (tu0 (current-jiffy))
+           (_ua2 (mutate :rebind "p_unb" "(lambda (x) (+ (* x 2) 1))" "recover-a"))
+           (tu1 (current-jiffy))
+           (u-a2 (eval-batch p_unb target_a 100))
+           ; Also simulate 15 drift specializations accumulated without forgetting
+           (_u-bloat
+             (let loop ((i 0))
+               (if (< i 15)
+                   (begin
+                     (mutate :rebind (string-append "fast_spec_" (number->string i))
+                             (string-append "(lambda (x) (+ x " (number->string i) "))")
+                             "unbounded-spec")
+                     (loop (+ i 1)))
+                   0)))
+           (u-code-len (string-length (query :code)))
+           (u-mem (query :memory-used))
+
+           ; ── Arm 3: v0.3.16 Full Lifecycle ─────────────────────────
+           (_l0 (begin
+                  (evo-life:reset!)
+                  (contract:deactivate!)
+                  (set-code (string-append
+                    "(define (target_a x) (+ (* x 2) 1))
+"
+                    "(define (target_b x) (- (* x 3) 5))
+"
+                    "(define (target_c x) (+ (* x x) 2))
+"
+                    "(define (p_slow_a x) (+ (* x 2) 1))
+"
+                    "(define (p_fast x) (+ (* x 2) 1))"))
+                  (eval-current)))
+           (l-a1 (eval-batch p_slow_a target_a 100))
+           (reg0 (evo-life:track!
+                   (evo-life:track! (evo-life:registry) "p_slow_a"
+                                    (hash "last-good" "(lambda (x) (+ (* x 2) 1))"
+                                          "window-ms" 1000
+                                          "hit-times" (list 100 1500)
+                                          "hits" 100 "last-hit-ms" 1500 "bound-ms" 0))
+                   "p_fast"
+                   (hash "last-good" "(lambda (x) (+ (* x 2) 1))"
+                         "ttl-ms" 50 "half-life-ms" 50)))
+           ; Consolidate p_slow_a to stable slow-layer
+           (reg1 (evo-life:consolidate! reg0 (hash "min-windows" 2 "window-ms" 1000
+                                                   "now-ms" 2000 "gate" gate-obj)))
+           ; Drift to B on fast-weight p_fast
+           (d-lb (evo-life:propose! reg1 "p_fast" "(lambda (x) (- (* x 3) 5))"
+                                    (hash "feedback" (make-high-fb 4.0) "threshold" 0.5
+                                          "budget" 8 "now-ms" 2100)))
+           (l-b (eval-batch p_fast target_b 100))
+           ; Drift to C on fast-weight p_fast
+           (d-lc (evo-life:propose! (hash-ref d-lb "registry") "p_fast" "(lambda (x) (+ (* x x) 2))"
+                                    (hash "feedback" (make-high-fb 4.0) "threshold" 0.5
+                                          "budget" 8 "now-ms" 2200)))
+           (l-c (eval-batch p_fast target_c 100))
+           ; Sweep stale fast-weight p_fast after returning to A; use consolidated p_slow_a immediately
+           (tl0 (current-jiffy))
+           (reg-swept (evo-life:sweep! (hash-ref d-lc "registry") 5000))
+           (l-a2 (eval-batch p_slow_a target_a 100))
+           (tl1 (current-jiffy))
+           (l-code-len (string-length (query :code)))
+           (l-mem (query :memory-used))
+           (l-report (evo-life:report reg-swept))
+
+           ; Export trajectories
+           (traj-json (evo-life:export-trajectories reg-swept (hash "path" export-path)))
+           (traj-rows (json-parse traj-json)))
+
+      (display (json-encode
+        (hash
+          "suite" "04_three_way"
+          "static" (hash "a1" s-a1 "b" s-b "c" s-c "a2" s-a2
+                         "total_acc" (/ (+ s-a1 (+ s-b (+ s-c s-a2))) 400.0)
+                         "mutations" 0 "code_len" s-code-len "mem_used" s-mem)
+          "unbounded" (hash "a1" u-a1 "b" u-b "c" u-c "a2" u-a2
+                            "total_acc" (/ (+ u-a1 (+ u-b (+ u-c u-a2))) 400.0)
+                            "mutations" 18 "recover_a_ms" (- tu1 tu0) "code_len" u-code-len "mem_used" u-mem)
+          "v0316_lifecycle" (hash "a1" l-a1 "b" l-b "c" l-c "a2" l-a2
+                                  "total_acc" (/ (+ l-a1 (+ l-b (+ l-c l-a2))) 400.0)
+                                  "mutations" 2 "recover_a_ms" (- tl1 tl0)
+                                  "code_len" l-code-len "mem_used" l-mem
+                                  "final_fast" (hash-ref l-report "fast" -1)
+                                  "final_stable" (hash-ref l-report "stable" -1))
+          "export_path" export-path
+          "exported_count" (if (list? traj-rows) (length traj-rows) -1))))
+      (newline))))
+
+(run-suite)
